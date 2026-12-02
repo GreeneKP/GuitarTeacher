@@ -310,6 +310,24 @@ st.markdown(
     background: #4caf50 !important; color: #fff !important; border: none !important; opacity: 1 !important;
 }
 [class*="st-key-pick_"] button { min-height: 2.8rem; font-size: 1.1rem; font-weight: 700; }
+
+/* Phones: Streamlit stacks columns on narrow screens; keep the neck and keypad as grids */
+.st-key-neck [data-testid="stHorizontalBlock"],
+.st-key-picker [data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap !important; gap: 4px !important;
+}
+.st-key-neck [data-testid="stColumn"],
+.st-key-picker [data-testid="stColumn"] {
+    min-width: 0 !important;
+}
+@media (max-width: 640px) {
+    .st-key-neck { padding: 8px 6px 10px; }
+    [class*="st-key-cell_"] button { min-height: 2rem; }
+    [class*="st-key-cell_"] button p { font-size: .75rem; }
+    [class*="st-key-pick_"] button { min-height: 2.4rem; padding: 0 2px; }
+    [class*="st-key-pick_"] button p { font-size: .8rem; }
+    [class*="st-key-fret_"] .fret-label { font-size: .65rem; }
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -399,17 +417,18 @@ with left:
 
     if q["end"] is None:
         st.markdown("#### Which note is the highlighted cell?")
-        for row in (range(0, 6), range(6, 12)):
-            pick_cols = st.columns(6, gap="small")
-            for i, pc in enumerate(row):
-                pick_cols[i].button(
-                    note_name(pc, style),
-                    key=f"pick_{pc}",
-                    on_click=guess,
-                    args=(pc,),
-                    width="stretch",
-                    disabled=q["selected"] is None,
-                )
+        with st.container(key="picker"):
+            for row in (range(0, 6), range(6, 12)):
+                pick_cols = st.columns(6, gap="small")
+                for i, pc in enumerate(row):
+                    pick_cols[i].button(
+                        note_name(pc, style),
+                        key=f"pick_{pc}",
+                        on_click=guess,
+                        args=(pc,),
+                        width="stretch",
+                        disabled=q["selected"] is None,
+                    )
 
 # ----- Status, feedback, references ----------------------------------------
 with right:
@@ -418,11 +437,32 @@ with right:
 
     if q["end"] is None:
 
-        @st.fragment(run_every=1)
-        def live_timer():
-            st.metric("Time", fmt_time(time.time() - q["start"]))
-
-        live_timer()
+        # Tick in the browser so the timer doesn't need a server round trip every second
+        # (that constant rerunning left phones stuck "loading").
+        elapsed = time.time() - q["start"]
+        st.iframe(
+            f"""
+<style>
+  body {{ margin: 0; font-family: "Source Sans Pro", sans-serif; color: #31333f; }}
+  @media (prefers-color-scheme: dark) {{ body {{ color: #fafafa; }} }}
+  .label {{ font-size: 14px; }}
+  .value {{ font-size: 36px; line-height: 1.3; }}
+</style>
+<div class="label">Time</div>
+<div class="value" id="t"></div>
+<script>
+  const start = Date.now() - {elapsed * 1000:.0f};
+  const el = document.getElementById("t");
+  function tick() {{
+    const s = Math.floor((Date.now() - start) / 1000);
+    el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }}
+  tick();
+  setInterval(tick, 250);
+</script>
+""",
+            height=72,
+        )
     else:
         st.metric("Final time", fmt_time(q["end"] - q["start"]))
 
