@@ -169,7 +169,7 @@ def ref_full_board(style, q):
 REFERENCES = {
     "Chromatic scale": ref_chromatic,
     "Circle of fifths": ref_circle_of_fifths,
-    "BEADGCF across the neck": ref_beadgcf,
+    "Across the neck": ref_beadgcf,
     "Octave formula": make_formula_ref(2, 2, "Two strings right, two frets up"),
     "Fourth formula": make_formula_ref(1, 0, "One string right, same fret"),
     "Fifth formula": make_formula_ref(1, 2, "One string right, two frets up"),
