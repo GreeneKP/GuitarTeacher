@@ -334,7 +334,7 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 # Main area
 # ---------------------------------------------------------------------------
-st.title("🎸 Fretboard Trainer")
+st.title("🎸 Fretboard Trainer (Shout out to my boy Tre!)")
 
 q = st.session_state.quiz
 style = st.session_state.accidentals
