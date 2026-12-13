@@ -4,7 +4,7 @@ import time
 
 import streamlit as st
 
-st.set_page_config(page_title="Fretboard Trainer", page_icon="🎸", layout="wide")
+st.set_page_config(page_title="Fretboard Trainer (Shout Out to ma Boy Tre!)", page_icon="🎸", layout="wide")
 
 # ---------------------------------------------------------------------------
 # Music data
@@ -169,7 +169,7 @@ def ref_full_board(style, q):
 REFERENCES = {
     "Chromatic scale": ref_chromatic,
     "Circle of fifths": ref_circle_of_fifths,
-    "BEADGCF across the neck": ref_beadgcf,
+    "Across the neck": ref_beadgcf,
     "Octave formula": make_formula_ref(2, 2, "Two strings right, two frets up"),
     "Fourth formula": make_formula_ref(1, 0, "One string right, same fret"),
     "Fifth formula": make_formula_ref(1, 2, "One string right, two frets up"),
@@ -270,6 +270,143 @@ def guess(pc):
 
 
 # ---------------------------------------------------------------------------
+# Scales tab
+# ---------------------------------------------------------------------------
+# Semitones above the root, with the degree label for each note.
+SCALES = {
+    "Major": ([0, 2, 4, 5, 7, 9, 11], ["1", "2", "3", "4", "5", "6", "7"]),
+    "Minor": ([0, 2, 3, 5, 7, 8, 10], ["1", "2", "♭3", "4", "5", "♭6", "♭7"]),
+    "Pentatonic": ([0, 3, 5, 7, 10], ["1", "♭3", "4", "5", "♭7"]),  # minor pentatonic
+}
+# Semitones from root to its relative major/minor root, and what that scale is called.
+RELATIVE = {
+    "Major": (9, "minor"),
+    "Minor": (3, "major"),
+    "Pentatonic": (3, "major pentatonic"),
+}
+STEP_NAMES = {1: "H", 2: "W", 3: "W+H"}
+ROOT_STRINGS = 2  # roots can be picked on the two lowest strings (low E and A)
+
+
+def scale_positions(strings, root, intervals, max_fret=24):
+    """One octave of the scale, ascending from root (string, fret).
+
+    Each next note stays on the current string if it fits in a 4-fret hand
+    position around the root, otherwise moves to the next string up.
+    """
+    opens = [0]  # absolute pitch of each open string, in semitones above the lowest
+    for (_, a), (_, b) in zip(strings, strings[1:]):
+        opens.append(opens[-1] + (b - a) % 12)
+    rs, rf = root
+    lo, hi = max(0, rf - 1), rf + 3
+    root_pitch = opens[rs] + rf
+    positions, cur = [root], rs
+    for iv in intervals[1:] + [12]:
+        pitch = root_pitch + iv
+        cands = [(s, pitch - opens[s]) for s in range(cur, len(strings)) if 0 <= pitch - opens[s] <= max_fret]
+        if not cands:
+            break
+        in_box = [c for c in cands if lo <= c[1] <= hi]
+        pick = in_box[0] if in_box else min(cands, key=lambda c: (max(lo - c[1], c[1] - hi), c[0]))
+        positions.append(pick)
+        cur = pick[0]
+    return positions
+
+
+def select_root(cell):
+    ss = st.session_state
+    ss.scale_root = None if ss.get("scale_root") == cell else cell
+
+
+def render_scales():
+    ss = st.session_state
+    style = ss.accidentals
+    strings = TUNINGS[ss.instrument]
+    st.radio("Scale", list(SCALES), key="scale_type", horizontal=True)
+    intervals, degrees = SCALES[ss.scale_type]
+
+    root = ss.get("scale_root")
+    marks = {}
+    if root is not None:
+        positions = scale_positions(strings, root, intervals)
+        marks = {cell: i for i, cell in enumerate(positions)}
+    frets = max([ss.num_frets] + [f for _, f in marks])
+
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        n_strings = len(strings)
+        col_spec = [0.7] + [1] * n_strings
+        with st.container(key="scale_neck"):
+            with st.container(key="scale_neck_head"):
+                head = st.columns(col_spec, gap="small")
+                for s, (label, _) in enumerate(strings):
+                    head[s + 1].markdown(label)
+            for f in range(frets + 1):
+                with st.container(key=f"sfret_{f}"):
+                    cols = st.columns(col_spec, gap="small", vertical_alignment="center")
+                    dots = " ••" if f in DOUBLE_DOTS else " •" if f in SINGLE_DOTS else ""
+                    cols[0].markdown(
+                        f"<div class='fret-label'>{'Open' if f == 0 else f}{dots}</div>",
+                        unsafe_allow_html=True,
+                    )
+                    for s, (_, open_pc) in enumerate(strings):
+                        cell = (s, f)
+                        name = note_name((open_pc + f) % 12, style)
+                        pickable = s < ROOT_STRINGS
+                        if cell in marks:
+                            # intervals stop below 12, so only the root and its octave share its pitch class
+                            is_root = (open_pc + f) % 12 == (strings[root[0]][1] + root[1]) % 12
+                            kind, label = ("root" if is_root else "note"), name
+                        elif pickable:
+                            kind, label = "pick", name
+                        else:
+                            kind, label = "off", "·"
+                        cols[s + 1].button(
+                            label,
+                            key=f"sc_{kind}_{s}_{f}",
+                            on_click=select_root if pickable else None,
+                            args=(cell,) if pickable else None,
+                            disabled=not pickable,
+                            width="stretch",
+                        )
+
+    with right:
+        if root is None:
+            st.info(
+                "Pick a **scale type** above, then click a note on the **low E** or **A** string "
+                "to use it as the root. The scale is highlighted from that root up to its octave."
+            )
+            return
+        root_pc = (strings[root[0]][1] + root[1]) % 12
+        root_name = note_name(root_pc, style)
+        title = f"{root_name} {ss.scale_type.lower()}" + (" (minor pentatonic)" if ss.scale_type == "Pentatonic" else "")
+        st.subheader(title)
+
+        notes = [note_name((root_pc + iv) % 12, style) for iv in intervals] + [root_name]
+        chips = "".join(
+            f'<span style="display:inline-block;margin:2px;padding:6px 10px;border-radius:8px;font-weight:700;'
+            f'text-align:center;background:{GOLD if i in (0, len(notes) - 1) else GREEN};'
+            f'color:{WOOD_DARK if i in (0, len(notes) - 1) else "#fff"}">{n}'
+            f'<br><span style="font-size:.7em;font-weight:400">{deg}</span></span>'
+            for i, (n, deg) in enumerate(zip(notes, degrees + ["8"]))
+        )
+        st.html(f"<div>{chips}</div>")
+
+        steps = [b - a for a, b in zip(intervals, intervals[1:] + [12])]
+        st.markdown("**Steps:** " + " – ".join(STEP_NAMES[x] for x in steps))
+        st.caption("W = whole step (2 frets), H = half step (1 fret).")
+
+        shift, rel_kind = RELATIVE[ss.scale_type]
+        rel_name = note_name((root_pc + shift) % 12, style)
+        st.markdown(
+            f"**Relative {rel_kind}:** {rel_name} {rel_kind} — same notes, starting from **{rel_name}**."
+        )
+        st.caption("Gold = root and octave, green = scale notes. Click the root again to clear it.")
+        if len(marks) < len(intervals) + 1:
+            st.warning("Part of this scale runs off the neck from this root. Try a root lower down.")
+
+
+# ---------------------------------------------------------------------------
 # Styling
 # ---------------------------------------------------------------------------
 st.markdown(
@@ -310,6 +447,60 @@ st.markdown(
     background: #4caf50 !important; color: #fff !important; border: none !important; opacity: 1 !important;
 }
 [class*="st-key-pick_"] button { min-height: 2.8rem; font-size: 1.1rem; font-weight: 700; }
+
+/* Scales tab neck (reuses the trainer neck look) */
+.st-key-scale_neck {
+    max-width: 620px;
+    background: linear-gradient(90deg, #4a2c17, #6b4226 50%, #4a2c17);
+    padding: 10px 14px 14px;
+    border-radius: 10px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.35);
+}
+.st-key-scale_neck_head p { color: #f3e6cc; font-weight: 700; text-align: center; margin: 0; }
+[class*="st-key-sfret_"] { border-bottom: 3px solid #c8c8c8; padding: 4px 0; }
+.st-key-sfret_0 { border-bottom: 8px solid #f1ead8; }
+[class*="st-key-sfret_"] .fret-label { color: #e8d7b5; font-size: .8rem; text-align: right; white-space: nowrap; }
+[class*="st-key-sc_"] button {
+    min-height: 2.3rem; padding: 0 2px; border-radius: 999px; font-weight: 700;
+}
+[class*="st-key-sc_"] button p { color: inherit !important; font-weight: 700; font-size: .95rem; }
+[class*="st-key-sc_pick"] button {
+    background: rgba(0,0,0,.25); color: #cdb894; border: 1px dashed rgba(255,255,255,.35);
+}
+[class*="st-key-sc_pick"] button:hover { background: rgba(255,255,255,.12); color: #fff; }
+[class*="st-key-sc_off"] button:disabled {
+    background: transparent !important; color: rgba(255,255,255,.25) !important; border: none !important;
+}
+[class*="st-key-sc_root"] button,
+[class*="st-key-sc_root"] button:disabled {
+    background: #f5c542 !important; color: #2a1d10 !important; border: 2px solid #fff !important;
+    box-shadow: 0 0 10px #f5c542; opacity: 1 !important;
+}
+[class*="st-key-sc_note"] button,
+[class*="st-key-sc_note"] button:disabled {
+    background: #4caf50 !important; color: #fff !important; border: none !important; opacity: 1 !important;
+}
+
+/* Phones: Streamlit stacks columns on narrow screens; keep the neck and keypad as grids */
+.st-key-neck [data-testid="stHorizontalBlock"],
+.st-key-scale_neck [data-testid="stHorizontalBlock"],
+.st-key-picker [data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap !important; gap: 4px !important;
+}
+.st-key-neck [data-testid="stColumn"],
+.st-key-scale_neck [data-testid="stColumn"],
+.st-key-picker [data-testid="stColumn"] {
+    min-width: 0 !important;
+}
+@media (max-width: 640px) {
+    .st-key-neck, .st-key-scale_neck { padding: 8px 6px 10px; }
+    [class*="st-key-cell_"] button, [class*="st-key-sc_"] button { min-height: 2rem; }
+    [class*="st-key-cell_"] button p, [class*="st-key-sc_"] button p { font-size: .75rem; }
+    [class*="st-key-sfret_"] .fret-label { font-size: .65rem; }
+    [class*="st-key-pick_"] button { min-height: 2.4rem; padding: 0 2px; }
+    [class*="st-key-pick_"] button p { font-size: .8rem; }
+    [class*="st-key-fret_"] .fret-label { font-size: .65rem; }
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -334,134 +525,163 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 # Main area
 # ---------------------------------------------------------------------------
-st.title("🎸 Fretboard Trainer")
+def render_trainer():
+    q = st.session_state.quiz
+    style = st.session_state.accidentals
 
-q = st.session_state.quiz
-style = st.session_state.accidentals
+    c1, c2, _ = st.columns([1, 1, 4])
+    c1.button("Start!" if q is None else "Restart", type="primary", on_click=start_quiz, width="stretch")
+    if q is not None:
+        c2.button("Stop", on_click=stop_quiz, width="stretch")
 
-c1, c2, _ = st.columns([1, 1, 4])
-c1.button("Start!" if q is None else "Restart", type="primary", on_click=start_quiz, width="stretch")
-if q is not None:
-    c2.button("Stop", on_click=stop_quiz, width="stretch")
+    if q is None:
+        st.info(
+            "Choose your settings in the sidebar and press **Start!**. Fill in every blank cell "
+            "on the neck: click a cell (or use the highlighted one), then pick its note."
+        )
+        if st.session_state.history:
+            st.subheader("Your runs this session")
+            st.dataframe(st.session_state.history, hide_index=True)
+        return
 
-if q is None:
-    st.info(
-        "Choose your settings in the sidebar and press **Start!**. Fill in every blank cell "
-        "on the neck: click a cell (or use the highlighted one), then pick its note."
-    )
-    if st.session_state.history:
-        st.subheader("Your runs this session")
-        st.dataframe(st.session_state.history, hide_index=True)
-    st.stop()
+    left, right = st.columns([3, 2], gap="large")
 
-left, right = st.columns([3, 2], gap="large")
+    # ----- Neck + note picker ---------------------------------------------------
+    with left:
+        n_strings = len(q["strings"])
+        col_spec = [0.7] + [1] * n_strings
 
-# ----- Neck + note picker ---------------------------------------------------
-with left:
-    n_strings = len(q["strings"])
-    col_spec = [0.7] + [1] * n_strings
+        with st.container(key="neck"):
+            with st.container(key="neck_head"):
+                head = st.columns(col_spec, gap="small")
+                for s, (label, _) in enumerate(q["strings"]):
+                    head[s + 1].markdown(label)
 
-    with st.container(key="neck"):
-        with st.container(key="neck_head"):
-            head = st.columns(col_spec, gap="small")
-            for s, (label, _) in enumerate(q["strings"]):
-                head[s + 1].markdown(label)
-
-        for f in range(q["frets"] + 1):
-            with st.container(key=f"fret_{f}"):
-                cols = st.columns(col_spec, gap="small", vertical_alignment="center")
-                dots = " ••" if f in DOUBLE_DOTS else " •" if f in SINGLE_DOTS else ""
-                cols[0].markdown(
-                    f"<div class='fret-label'>{'Open' if f == 0 else f}{dots}</div>",
-                    unsafe_allow_html=True,
-                )
-                for s in range(n_strings):
-                    cell = (s, f)
-                    name = note_name(q["answers"][cell], style)
-                    if cell in q["given"]:
-                        cols[s + 1].button(name, key=f"cell_given_{s}_{f}", disabled=True, width="stretch")
-                    elif cell in q["solved"]:
-                        cols[s + 1].button(name, key=f"cell_solved_{s}_{f}", disabled=True, width="stretch")
-                    else:
-                        if cell == q["selected"]:
-                            state = "wrong" if cell == q["wrong_cell"] else "sel"
-                            label = "✗" if state == "wrong" else "?"
+            for f in range(q["frets"] + 1):
+                with st.container(key=f"fret_{f}"):
+                    cols = st.columns(col_spec, gap="small", vertical_alignment="center")
+                    dots = " ••" if f in DOUBLE_DOTS else " •" if f in SINGLE_DOTS else ""
+                    cols[0].markdown(
+                        f"<div class='fret-label'>{'Open' if f == 0 else f}{dots}</div>",
+                        unsafe_allow_html=True,
+                    )
+                    for s in range(n_strings):
+                        cell = (s, f)
+                        name = note_name(q["answers"][cell], style)
+                        if cell in q["given"]:
+                            cols[s + 1].button(name, key=f"cell_given_{s}_{f}", disabled=True, width="stretch")
+                        elif cell in q["solved"]:
+                            cols[s + 1].button(name, key=f"cell_solved_{s}_{f}", disabled=True, width="stretch")
                         else:
-                            state, label = "blank", "·"
-                        cols[s + 1].button(
-                            label,
-                            key=f"cell_{state}_{s}_{f}",
-                            on_click=select_cell,
-                            args=(cell,),
+                            if cell == q["selected"]:
+                                state = "wrong" if cell == q["wrong_cell"] else "sel"
+                                label = "✗" if state == "wrong" else "?"
+                            else:
+                                state, label = "blank", "·"
+                            cols[s + 1].button(
+                                label,
+                                key=f"cell_{state}_{s}_{f}",
+                                on_click=select_cell,
+                                args=(cell,),
+                                width="stretch",
+                                disabled=q["end"] is not None,
+                            )
+
+        if q["end"] is None:
+            st.markdown("#### Which note is the highlighted cell?")
+            with st.container(key="picker"):
+                for row in (range(0, 6), range(6, 12)):
+                    pick_cols = st.columns(6, gap="small")
+                    for i, pc in enumerate(row):
+                        pick_cols[i].button(
+                            note_name(pc, style),
+                            key=f"pick_{pc}",
+                            on_click=guess,
+                            args=(pc,),
                             width="stretch",
-                            disabled=q["end"] is not None,
+                            disabled=q["selected"] is None,
                         )
 
-    if q["end"] is None:
-        st.markdown("#### Which note is the highlighted cell?")
-        for row in (range(0, 6), range(6, 12)):
-            pick_cols = st.columns(6, gap="small")
-            for i, pc in enumerate(row):
-                pick_cols[i].button(
-                    note_name(pc, style),
-                    key=f"pick_{pc}",
-                    on_click=guess,
-                    args=(pc,),
-                    width="stretch",
-                    disabled=q["selected"] is None,
-                )
+    # ----- Status, feedback, references ----------------------------------------
+    with right:
+        total_blank = len(q["answers"]) - len(q["given"])
+        solved = len(q["solved"])
 
-# ----- Status, feedback, references ----------------------------------------
-with right:
-    total_blank = len(q["answers"]) - len(q["given"])
-    solved = len(q["solved"])
+        if q["end"] is None:
 
-    if q["end"] is None:
-
-        @st.fragment(run_every=1)
-        def live_timer():
-            st.metric("Time", fmt_time(time.time() - q["start"]))
-
-        live_timer()
-    else:
-        st.metric("Final time", fmt_time(q["end"] - q["start"]))
-
-    m1, m2 = st.columns(2)
-    m1.metric("Filled", f"{solved} / {total_blank}")
-    m2.metric("Mistakes", q["mistakes"])
-    st.progress(solved / total_blank if total_blank else 1.0)
-
-    if q["feedback"]:
-        kind, msg = q["feedback"]
-        (st.success if kind == "success" else st.error)(msg)
-
-    if q["end"] is not None:
-        first_try = total_blank - len(q["misses"])
-        accuracy = 100 * first_try / total_blank if total_blank else 100
-        st.success(
-            f"🎉 Neck complete in **{fmt_time(q['end'] - q['start'])}** with "
-            f"**{q['mistakes']}** mistake(s). First-try accuracy: **{accuracy:.0f}%**."
-        )
-        if not q["recorded"]:
-            q["recorded"] = True
-            st.session_state.history.append(
-                {
-                    "Instrument": q["instrument"],
-                    "Frets": q["frets"],
-                    "Prefilled": q["prefill"],
-                    "Notes filled": total_blank,
-                    "Time": fmt_time(q["end"] - q["start"]),
-                    "Mistakes": q["mistakes"],
-                    "First-try %": round(accuracy),
-                }
+            # Tick in the browser so the timer doesn't need a server round trip every second
+            # (that constant rerunning left phones stuck "loading").
+            elapsed = time.time() - q["start"]
+            st.iframe(
+                f"""
+    <style>
+      body {{ margin: 0; font-family: "Source Sans Pro", sans-serif; color: #31333f; }}
+      @media (prefers-color-scheme: dark) {{ body {{ color: #fafafa; }} }}
+      .label {{ font-size: 14px; }}
+      .value {{ font-size: 36px; line-height: 1.3; }}
+    </style>
+    <div class="label">Time</div>
+    <div class="value" id="t"></div>
+    <script>
+      const start = Date.now() - {elapsed * 1000:.0f};
+      const el = document.getElementById("t");
+      function tick() {{
+        const s = Math.floor((Date.now() - start) / 1000);
+        el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      }}
+      tick();
+      setInterval(tick, 250);
+    </script>
+    """,
+                height=72,
             )
-            st.balloons()
+        else:
+            st.metric("Final time", fmt_time(q["end"] - q["start"]))
 
-    for name in shown_refs:
-        with st.container(border=True):
-            st.markdown(f"**{name}**")
-            REFERENCES[name](style, q)
+        m1, m2 = st.columns(2)
+        m1.metric("Filled", f"{solved} / {total_blank}")
+        m2.metric("Mistakes", q["mistakes"])
+        st.progress(solved / total_blank if total_blank else 1.0)
 
-    if q["end"] is not None and st.session_state.history:
-        st.subheader("Your runs this session")
-        st.dataframe(st.session_state.history, hide_index=True)
+        if q["feedback"]:
+            kind, msg = q["feedback"]
+            (st.success if kind == "success" else st.error)(msg)
+
+        if q["end"] is not None:
+            first_try = total_blank - len(q["misses"])
+            accuracy = 100 * first_try / total_blank if total_blank else 100
+            st.success(
+                f"🎉 Neck complete in **{fmt_time(q['end'] - q['start'])}** with "
+                f"**{q['mistakes']}** mistake(s). First-try accuracy: **{accuracy:.0f}%**."
+            )
+            if not q["recorded"]:
+                q["recorded"] = True
+                st.session_state.history.append(
+                    {
+                        "Instrument": q["instrument"],
+                        "Frets": q["frets"],
+                        "Prefilled": q["prefill"],
+                        "Notes filled": total_blank,
+                        "Time": fmt_time(q["end"] - q["start"]),
+                        "Mistakes": q["mistakes"],
+                        "First-try %": round(accuracy),
+                    }
+                )
+                st.balloons()
+
+        for name in shown_refs:
+            with st.container(border=True):
+                st.markdown(f"**{name}**")
+                REFERENCES[name](style, q)
+
+        if q["end"] is not None and st.session_state.history:
+            st.subheader("Your runs this session")
+            st.dataframe(st.session_state.history, hide_index=True)
+
+
+st.title("🎸 Fretboard Trainer (Shout out to my boy Tre!)")
+trainer_tab, scales_tab = st.tabs(["Fretboard Trainer", "Relative Scales"])
+with trainer_tab:
+    render_trainer()
+with scales_tab:
+    render_scales()
